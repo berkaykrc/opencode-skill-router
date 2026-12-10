@@ -36,7 +36,8 @@ as a single router label; both skills remain installed and usable.
 ## Requirements
 
 - OpenCode V2 (tested on 2.5.0)
-- A Gemini API key in the server process environment
+- A Gemini API key, in a `.env` file beside the plugin or in the server
+  process environment
 
 ## Install
 
@@ -45,28 +46,41 @@ git clone https://github.com/<you>/opencode-skill-router.git
 cp -r opencode-skill-router/skill-router ~/.config/opencode/plugins/skill-router
 ```
 
-Set your key and restart the background service so the server process
-sees it:
+Put your key in a `.env` file in the plugin folder itself — no terminal
+`export` needed:
 
 ```bash
-export GEMINI_API_KEY=your_key
+cp ~/.config/opencode/plugins/skill-router/.env.example \
+   ~/.config/opencode/plugins/skill-router/.env
+# edit .env: set GEMINI_API_KEY=your_key (and SKILL_ROUTER_DEBUG=1 if wanted)
 opencode service restart
 ```
 
+The plugin reads the `.env` file beside its own `index.ts` at startup,
+so it works the same for a global install
+(`~/.config/opencode/plugins/skill-router/.env`) and a project-local
+one (`<project>/.opencode/plugins/skill-router/.env`). A variable
+already set in the real server process environment takes precedence
+over the file, so an exported `GEMINI_API_KEY` still wins. Never commit
+a real `.env` file; `.env.example` is the template.
+
 For a project-local install, copy `skill-router/` into
-`<project>/.opencode/plugins/` instead.
+`<project>/.opencode/plugins/` instead, and put `.env` in that copied
+folder.
 
 ## Configuration
 
 All configuration is by environment variable, read by the plugin inside
-the OpenCode server process:
+the OpenCode server process. Each variable can come from the server
+process environment or from a `.env` file beside the plugin file; the
+process environment wins when both are set:
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `GEMINI_API_KEY` | — | Google AI Studio key for Gemini Decision 1 |
 | `SKILL_ROUTER_API_KEY_ENV` | — | Name of a different env var holding the key |
 | `SKILL_ROUTER_DEBUG` | off | Set to `1` to enable the debug log file |
-| `SKILL_ROUTER_LOG` | `/tmp/opencode-skill-router.log` | Debug log path |
+| `SKILL_ROUTER_LOG` | `~/.local/state/opencode/skill-router.log` | Debug log path |
 
 The plugin also accepts an `apiKeyEnv` plugin option (object form in
 `opencode.json`), which takes precedence over `SKILL_ROUTER_API_KEY_ENV`.
@@ -76,9 +90,84 @@ Gemini free tier may use data to improve Google products; the paid tier
 ($0.10 per 1M input tokens) does not. Each routing call is a fraction
 of a cent and produces zero output tokens.
 
-Debug logging is off by default. With `SKILL_ROUTER_DEBUG=1`, the plugin
-appends one line per prompt to the log file: `ready` at setup, then
-`pick <skill> conf=<n>`, `pick none`, `skip`, or `hook error fail-open`.
+### Debug log file, in simple steps
+
+1. Debug is **off** by default. The plugin writes no log file.
+2. To turn debug **on**, put this line in the plugin `.env` file
+   (`~/.config/opencode/plugins/skill-router/.env`):
+
+   ```text
+   SKILL_ROUTER_DEBUG=1
+   ```
+
+3. Restart the OpenCode service: `opencode service restart`
+4. **Where do the lines go?** One text file:
+
+   ```text
+   /tmp/opencode-skill-router.log
+   ```
+
+   The plugin adds one new line for each prompt. New lines go at the
+   end of the file. Old lines stay in the file.
+5. To see the lines, run:
+
+   ```bash
+   cat /tmp/opencode-skill-router.log
+   ```
+
+   To see new lines as they come, run:
+
+   ```bash
+   tail -f /tmp/opencode-skill-router.log
+   ```
+
+   Stop `tail -f` with `Ctrl+C`. This stops only `tail`, not OpenCode.
+6. One line looks like this:
+
+   ```text
+   2026-12-10T12:30:13.221Z pick opencode conf=0.94 text="fix the login bug"
+   ```
+
+   - First part: date and time (UTC).
+   - `ready` = the plugin started.
+   - `pick <skill> conf=<n>` = the plugin picked that skill, with that
+     confidence score.
+   - `pick none` = no skill fits.
+   - `skip` = no API key, so no routing call was made.
+   - `hook error fail-open` = an error happened, and the session
+     continued normally without routing.
+7. To use a **different file**, add this line to the `.env` file
+   instead of the default. Then restart the service again:
+
+   ```text
+   SKILL_ROUTER_LOG=/your/path/your.log
+   ```
+
+8. To turn debug **off** again, delete the `SKILL_ROUTER_DEBUG=1` line
+   from the `.env` file (or change `1` to `0`). Then restart the
+   service again.
+9. Note: `/tmp` is cleared when the computer restarts. If you need the
+   old lines later, copy the file before you restart the computer.
+
+## Tests
+
+```bash
+node --test tests/env.test.mjs
+```
+
+This needs a Node with TypeScript stripping (tested on Node 26). The
+tests cover the `.env` loader: happy path, empty and zero values,
+single variable, boundary values, duplicates, invalid/malformed input,
+and scale (10,000 lines, 100,000-char value).
+
+For editor support only (VSCode showing errors for `@opencode/plugin`,
+`fs`, `os`, `path`, `url`, `process`), run `npm install` once at the
+repo root. The root `package.json` devDependencies (`@opencode/plugin`,
+`@types/node`, `typescript`) and `tsconfig.json` exist only for type
+checking; `npm run typecheck` verifies them. They are not part of the
+plugin install: copying `skill-router/` alone is still the full
+runtime install, because the OpenCode server provides `@opencode/plugin`
+at load time.
 
 ## Test it
 

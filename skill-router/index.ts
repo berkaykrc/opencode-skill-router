@@ -1,13 +1,17 @@
 import { Plugin } from "@opencode/plugin"
-import { appendFile, readFile, readdir } from "fs/promises"
+import { appendFile, mkdir, readFile, readdir } from "fs/promises"
 import { homedir } from "os"
-import { join } from "path"
+import { dirname, join } from "path"
+import { fileURLToPath } from "url"
 
 // Skill router: on each user message, ask Gemini Decision 1 (direct
 // Google API) which skill fits, then add that skill to the prompt.
-// Key comes from env GEMINI_API_KEY in the server process environment.
+// Key comes from env GEMINI_API_KEY in the server process environment,
+// or from a `.env` file beside this plugin file (see loadPluginEnv).
 // Fail-open: any error means no routing, normal flow continues.
-const LOG = process.env.SKILL_ROUTER_LOG ?? "/tmp/opencode-skill-router.log"
+let LOG =
+  process.env.SKILL_ROUTER_LOG ??
+  join(homedir(), ".local", "state", "opencode", "skill-router.log")
 const API = "https://generativelanguage.googleapis.com/v1beta/decisions"
 const MODEL = "gemini-decision-1"
 const MARGIN_TOP2 = 0.2
@@ -50,11 +54,68 @@ const BUILTINS: Criteria = {
     "Use when the user wants to report an opencode issue or bug. Collects diagnostics and publishes an issue with GitHub CLI.",
 }
 
+// Minimal `.env` parser for the file beside this plugin. Supports blank
+// lines, `#` comments, an optional `export ` prefix, single/double
+// quotes, and ` #` inline comments on unquoted values. Malformed lines
+// are ignored. Values are never logged.
+function parseEnv(text: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const rawLine of text.split(/\r?\n/)) {
+    let line = rawLine.trim()
+    if (!line || line.startsWith("#")) continue
+    line = line.replace(/^export\s+/, "")
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line)
+    if (!match) continue
+    const key = match[1]
+    const raw = match[2].trim()
+    let value: string
+    if (raw.startsWith('"')) {
+      const end = raw.indexOf('"', 1)
+      const inner = end >= 0 ? raw.slice(1, end) : raw.slice(1)
+      value = inner.replace(/\\n/g, "\n").replace(/\\r/g, "\r").replace(/\\"/g, '"')
+    } else if (raw.startsWith("'")) {
+      const end = raw.indexOf("'", 1)
+      value = end >= 0 ? raw.slice(1, end) : raw.slice(1)
+    } else {
+      value = raw.replace(/\s+#.*$/, "").trim()
+    }
+    out[key] = value
+  }
+  return out
+}
+
+// Load `.env` from the directory that holds this plugin file, e.g.
+// `~/.config/opencode/plugins/skill-router/.env` for a global install
+// or `<project>/.opencode/plugins/skill-router/.env` for a local one.
+// A variable already set in the real process environment wins, so a
+// terminal `export` still overrides the file. Missing or unreadable
+// file is not an error. Returns the names that were loaded (no values).
+async function loadPluginEnv(): Promise<string[]> {
+  let text: string
+  try {
+    const dir = dirname(fileURLToPath(import.meta.url))
+    text = await readFile(join(dir, ".env"), "utf8")
+  } catch {
+    return []
+  }
+  const loaded: string[] = []
+  for (const [key, value] of Object.entries(parseEnv(text))) {
+    if (process.env[key] === undefined) {
+      process.env[key] = value
+      loaded.push(key)
+    }
+  }
+  // SKILL_ROUTER_LOG may itself come from `.env`.
+  LOG = process.env.SKILL_ROUTER_LOG ?? "/tmp/opencode-skill-router.log"
+  return loaded
+}
+
 async function log(line: string): Promise<void> {
-  // Off unless SKILL_ROUTER_DEBUG=1 in the server environment.
+  // Off unless SKILL_ROUTER_DEBUG=1 in the server environment or the plugin `.env`.
   // (Logging was my addition, not a user requirement.)
   if (process.env.SKILL_ROUTER_DEBUG !== "1") return
   try {
+    await mkdir(dirname(LOG), { recursive: true })
     await appendFile(LOG, `${new Date().toISOString()} ${line}\n`)
   } catch {
     // logging must never break routing
@@ -121,13 +182,17 @@ async function buildCriteria(): Promise<Criteria> {
 export default Plugin.define({
   id: "skill-router",
   async setup(ctx) {
+    // `.env` beside this plugin first, so GEMINI_API_KEY,
+    // SKILL_ROUTER_DEBUG, SKILL_ROUTER_LOG, and SKILL_ROUTER_API_KEY_ENV
+    // can live in that file instead of the terminal/server environment.
+    const loadedEnv = await loadPluginEnv()
     const keyEnv =
       (typeof ctx.options?.apiKeyEnv === "string" && ctx.options.apiKeyEnv) ||
       process.env.SKILL_ROUTER_API_KEY_ENV ||
       "GEMINI_API_KEY"
     const criteria = await buildCriteria()
     await log(
-      `ready labels=${Object.keys(criteria).length} keyEnv=${keyEnv} keyPresent=${Boolean(process.env[keyEnv])}`,
+      `ready labels=${Object.keys(criteria).length} keyEnv=${keyEnv} keyPresent=${Boolean(process.env[keyEnv])} envLoaded=${loadedEnv.join(",") || "none"}`,
     )
 
     await ctx.session.hook("prompt", async (event) => {
