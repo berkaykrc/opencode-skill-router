@@ -4,7 +4,7 @@
   "private": true,
   "description": "OpenCode V2 plugin that picks the right skill for each user message automatically. Dev dependencies are for editor types and tests only; the plugin runs inside the OpenCode server.",
   "scripts": {
-    "test": "node --test tests/env.test.mjs",
+    "test": "node --test tests/env.test.mjs tests/criteria.test.mjs tests/tui.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

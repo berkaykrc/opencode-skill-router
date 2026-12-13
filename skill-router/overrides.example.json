@@ -1,0 +1,10 @@
+{
+  "_comment": "Example only. Copy this file to overrides.json beside index.ts and edit to sharpen or hide router labels. It is not loaded under this name. Unknown skill ids are ignored; invalid files are ignored.",
+  "descriptions": {
+    "investigate-first": "Diagnose ambiguous failures before editing. Use ONLY when the cause is unknown or intermittent and NO fix will be made yet. Investigation only.",
+    "systematic-debugging": "Use for any bug, test failure, or unexpected behavior where code WILL be fixed. Root-cause investigation followed by a fix. Supersedes investigate-first when a fix is intended.",
+    "caveman-review": "Ultra-compressed code review comments: ONE LINE per finding, path:line problem. fix. Use when user asks for a review of a PR or diff in terse one-line format, or says 'review this PR' / '/review'.",
+    "requesting-code-review": "Use when implementation is complete and you want a separate reviewer pass before merging. Full structured review. NOT one-line comments."
+  },
+  "exclude": ["verify-and-stop"]
+}

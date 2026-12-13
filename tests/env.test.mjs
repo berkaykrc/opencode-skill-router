@@ -21,22 +21,45 @@ const RUNNER = join(ROOT, "runner.mjs")
 writeFileSync(
   RUNNER,
   `
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 const [pluginDir, keysJson] = process.argv.slice(2)
 const keys = JSON.parse(keysJson)
 const mod = await import(pathToFileURL(join(pluginDir, "index.ts")).href)
 let hooked = false
-await mod.default.setup({
+const storePath = join(pluginDir, "storage.json")
+const makeCtx = () => ({
   options: {},
+  storage: {
+    get: async (key) => {
+      try { return JSON.parse(readFileSync(storePath, "utf8"))[key] } catch { return undefined }
+    },
+    set: async (key, value) => {
+      let all = {}
+      try { all = JSON.parse(readFileSync(storePath, "utf8")) } catch {}
+      all[key] = value
+      writeFileSync(storePath, JSON.stringify(all))
+    },
+  },
   session: {
     hook: async () => { hooked = true },
     instructions: { entry: { put: async () => {} } },
   },
 })
+await mod.default.setup(makeCtx())
 const env = {}
 for (const k of keys) env[k] = process.env[k] ?? null
-console.log(JSON.stringify({ hooked, env }))
+let env2 = null
+const secondPath = join(pluginDir, "second.env")
+if (existsSync(secondPath)) {
+  copyFileSync(secondPath, join(pluginDir, ".env"))
+  const fresh = await import(pathToFileURL(join(pluginDir, "index.ts")).href + "?reload=1")
+  await fresh.default.setup(makeCtx())
+  env2 = {}
+  for (const k of keys) env2[k] = process.env[k] ?? null
+}
+console.log(JSON.stringify({ hooked, env, env2 }))
 `,
 )
 
@@ -45,7 +68,8 @@ after(() => rmSync(ROOT, { recursive: true, force: true }))
 // Keys that must not leak from the developer shell into a case.
 const MANAGED = [
   "GEMINI_API_KEY", "gemini_api_key", "SKILL_ROUTER_DEBUG", "SKILL_ROUTER_LOG",
-  "SKILL_ROUTER_API_KEY_ENV", "K", "_", "ZERO", "FIRST", "LAST", "LONG",
+  "SKILL_ROUTER_API_KEY_ENV", "SKILL_ROUTER_MODE", "SKILL_ROUTER_FORM_TIMEOUT_MS",
+  "K", "_", "ZERO", "FIRST", "LAST", "LONG",
   "EMPTY", "DQ", "SQ", "A", "B", "SPACED", "GOOD", "FILLER_0", "FILLER_5000",
   "FILLER_9999", "EMPTY_LINE_TEST",
 ]
@@ -53,7 +77,7 @@ const MANAGED = [
 let caseNo = 0
 
 // envContent: string | Buffer | null (no .env file) | "DIR" (.env is a directory)
-function runPlugin(envContent, { preset = {}, keys = [] } = {}) {
+function runPlugin(envContent, { preset = {}, keys = [], secondEnvContent = null } = {}) {
   const dir = join(ROOT, `case-${caseNo++}`)
   const stubDir = join(dir, "node_modules", "@opencode", "plugin")
   mkdirSync(stubDir, { recursive: true })
@@ -62,6 +86,7 @@ function runPlugin(envContent, { preset = {}, keys = [] } = {}) {
   copyFileSync(PLUGIN_SRC, join(dir, "index.ts"))
   if (envContent === "DIR") mkdirSync(join(dir, ".env"))
   else if (envContent !== null) writeFileSync(join(dir, ".env"), envContent)
+  if (secondEnvContent !== null) writeFileSync(join(dir, "second.env"), secondEnvContent)
 
   const env = { ...process.env }
   for (const k of MANAGED) delete env[k]
@@ -280,6 +305,38 @@ test("invalid: .env as a directory fails open and registers the hook", () => {
   const r = runPlugin("DIR", { keys: ["GEMINI_API_KEY"] })
   assert.equal(r.hooked, true)
   assert.equal(r.env.GEMINI_API_KEY, null)
+})
+
+// --- Reload (second setup in same process) --------------------------------
+
+test("reload: changed .env values apply on second setup in the same process", () => {
+  const r = runPlugin("SKILL_ROUTER_MODE=auto\nGEMINI_API_KEY=k1\n", {
+    secondEnvContent: "SKILL_ROUTER_MODE=controlled\nGEMINI_API_KEY=k2\n",
+    keys: ["SKILL_ROUTER_MODE", "GEMINI_API_KEY"],
+  })
+  assert.equal(r.env.SKILL_ROUTER_MODE, "auto")
+  assert.equal(r.env2.SKILL_ROUTER_MODE, "controlled")
+  assert.equal(r.env2.GEMINI_API_KEY, "k2")
+})
+
+test("reload: real process environment still wins over changed file values", () => {
+  const r = runPlugin("SKILL_ROUTER_MODE=controlled\n", {
+    preset: { SKILL_ROUTER_MODE: "auto" },
+    secondEnvContent: "SKILL_ROUTER_MODE=controlled\n",
+    keys: ["SKILL_ROUTER_MODE"],
+  })
+  assert.equal(r.env.SKILL_ROUTER_MODE, "auto")
+  assert.equal(r.env2.SKILL_ROUTER_MODE, "auto")
+})
+
+test("reload: a key removed from .env is unset on second setup", () => {
+  const r = runPlugin("SKILL_ROUTER_MODE=controlled\nGEMINI_API_KEY=k1\n", {
+    secondEnvContent: "GEMINI_API_KEY=k1\n",
+    keys: ["SKILL_ROUTER_MODE", "GEMINI_API_KEY"],
+  })
+  assert.equal(r.env.SKILL_ROUTER_MODE, "controlled")
+  assert.equal(r.env2.SKILL_ROUTER_MODE, null)
+  assert.equal(r.env2.GEMINI_API_KEY, "k1")
 })
 
 // --- Scale ----------------------------------------------------------------

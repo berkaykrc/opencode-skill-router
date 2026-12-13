@@ -7,7 +7,8 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "forceConsistentCasingInFileNames": true
+    "forceConsistentCasingInFileNames": true,
+    "jsx": "preserve"
   },
-  "include": ["skill-router/**/*.ts"]
+  "include": ["skill-router/**/*.ts", "skill-router/**/*.tsx"]
 }
