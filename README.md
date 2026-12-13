@@ -4,6 +4,11 @@ An OpenCode V2 plugin that picks the right skill for each user message
 automatically, using a decision model instead of asking the main model
 to choose.
 
+## Interactive demo
+
+See the widget in action — [open the interactive demo](https://berkaykrc.github.io/opencode-skill-router/widget.html).
+It runs in your browser: pick a sample prompt, then press ▶ Run.
+
 > [!NOTE]
 > The GUI plugin API is experimental and may change between releases.
 > The `-experimental` export name says so in your package. So we do not

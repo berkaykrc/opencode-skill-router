@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>opencode-skill-router — how the skill pick works</title>
+<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+<style>
+  :root{color-scheme:light dark;--primary:#2563eb;--primary-foreground:#fff;--accent:#dbeafe;--accent-foreground:#1e3a8a;--foreground:#18181b;--muted-foreground:#52525b;--card:#fff;--card-border:#d4d4d8;--border:#e4e4e7}
+  @media (prefers-color-scheme:dark){:root{--primary:#3b82f6;--accent:#1e3a8a;--accent-foreground:#dbeafe;--foreground:#fafafa;--muted-foreground:#a1a1aa;--card:#18181b;--card-border:#3f3f46;--border:#27272a}}
+  body.bg-transparent{background-color:#fafafa}
+  @media (prefers-color-scheme:dark){body.bg-transparent{background-color:#09090b}}
+  .wrap{container:viz / inline-size}
+  .title{font-size:clamp(1rem,.85rem + 1.2vw,1.35rem);font-size:clamp(1rem,.85rem + 1.2cqi,1.35rem)}
+  .steps{display:flex;flex-wrap:wrap;gap:.35rem}
+  .step{flex:1 1 118px;min-width:0;opacity:.7}
+  .step.on{opacity:1}
+  .step.current{opacity:1;border-color:var(--primary)!important;background:var(--accent)!important;color:var(--accent-foreground,inherit);box-shadow:0 0 0 2px var(--primary)}
+  .grid2{display:grid;grid-template-columns:1fr;gap:.6rem}
+  @container viz (inline-size > 560px){.grid2{grid-template-columns:1fr 1.08fr}}
+  .bar{height:.45rem;border-radius:999px;background:var(--border);overflow:hidden}
+  .bar>i{display:block;height:100%;background:var(--primary);width:0}
+  .seg button[aria-pressed="true"]{background:var(--primary);color:var(--primary-foreground)}
+  .outcome-wait{border-color:var(--primary)!important;background:var(--accent)!important}
+  .choice-btn{background:var(--card);color:var(--foreground);border-color:var(--foreground)}
+  :where(button,select):focus-visible{outline:3px solid var(--primary,currentColor);outline-offset:2px}
+  :where(button,select){min-block-size:2rem}
+  .wrap .text-xs{font-size:.8125rem;line-height:1.15rem}
+  @media (hover:hover) and (prefers-reduced-motion: no-preference){
+    :where(button,select){transition:transform .14s cubic-bezier(.2,.8,.2,1),border-color .14s ease-out,filter .14s ease-out}
+    :where(#run,#stop):hover{transform:translateY(-1px)}
+    :where(#run,#stop):active{transform:translateY(1px) scale(.985);transition-duration:.09s}
+    #run:hover{filter:brightness(1.08)}
+    :where(#stop,#sample):hover{border-color:var(--primary)}
+    .seg button:hover{filter:brightness(1.12)}
+  }
+  @media (prefers-reduced-motion: no-preference){
+    .step{transition:opacity .4s,border-color .4s,background-color .4s,transform .4s}
+    .step.current{transform:scale(1.04)}
+    .bar>i{transition:width 1s ease}
+  }
+</style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0" style="font-size:14px">
+<main class="wrap py-6 px-4 space-y-3 min-w-0 mx-auto w-full max-w-6xl">
+
+  <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+    <div class="min-w-0">
+      <h1 class="title font-semibold leading-tight">opencode-skill-router</h1>
+      <div class="text-xs">OpenCode V2 plugin · picks the skill before the main model starts · fail-open on every error</div>
+    </div>
+  </div>
+
+  <!-- controls -->
+  <div class="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3">
+    <label for="sample" class="text-xs flex items-center gap-1.5 min-w-0">Sample prompt</label>
+      <select id="sample" class="rounded-md border border-[var(--card-border)] bg-[var(--card)] text-[var(--foreground)] text-xs px-2 py-1.5 flex-1 min-w-0 max-w-full">
+        <option value="0">fix the login bug</option>
+        <option value="1">review this PR diff, one line per finding</option>
+        <option value="2">what time is it in Tokyo?</option>
+        <option value="3">order-biased prompt (calls disagree)</option>
+      </select>
+    <div class="seg flex rounded-md border border-[var(--card-border)] overflow-hidden" role="group" aria-label="Mode">
+      <button type="button" id="mAuto" aria-pressed="true" class="text-xs px-2.5 py-1.5">auto</button>
+      <button type="button" id="mCtrl" aria-pressed="false" class="text-xs px-2.5 py-1.5">controlled</button>
+    </div>
+    <button type="button" id="run" class="text-xs font-semibold px-4 py-1.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)]">▶ Run the sample prompt</button>
+    <button type="button" id="stop" disabled class="text-xs font-normal px-3 py-1.5 rounded-md border border-[var(--card-border)]">— No run yet</button>
+    <span id="confBadge" class="text-xs font-mono ml-auto"></span>
+  </div>
+
+  <div id="stepStatus" class="text-xs font-mono font-semibold">Press “Run the sample prompt” — the animation takes about 5 seconds.</div>
+
+  <!-- flow steps -->
+  <div class="steps" id="steps">
+    <div class="step rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2"><div class="text-xs font-semibold">1 · Intercept</div></div>
+    <div class="step rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2"><div class="text-xs font-semibold">2 · Compact</div></div>
+    <div class="step rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2"><div class="text-xs font-semibold">3 · Two calls</div></div>
+    <div class="step rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2"><div class="text-xs font-semibold">4 · Math in code</div></div>
+    <div class="step rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2"><div class="text-xs font-semibold">5 · Gate</div></div>
+    <div class="step rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2"><div class="text-xs font-semibold">6 · Preload</div></div>
+  </div>
+
+  <div class="grid2">
+    <!-- decision -->
+    <div class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3 min-w-0 self-start">
+      <div class="flex items-center justify-between gap-2 mb-2">
+        <h2 class="text-xs font-semibold">Decision probabilities (averaged)</h2>
+        <span id="gate" class="text-xs font-mono">not run yet</span>
+      </div>
+      <div id="bars" class="space-y-3"></div>
+    </div>
+
+    <!-- outcome + tui -->
+    <div class="space-y-2 min-w-0">
+      <div class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3">
+        <h2 class="text-xs font-semibold mb-1">Outcome</h2>
+        <div id="outcome" class="text-sm" aria-live="polite" aria-atomic="true">No run yet. Pick a sample, then press “Run the sample prompt”.</div>
+      </div>
+      <div class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3">
+        <h2 class="text-xs font-semibold mb-1.5">TUI sees</h2>
+        <div class="relative overflow-hidden rounded-md border font-mono text-xs" style="background:#1e222b;color:#dfe3ea;border-color:#343b48;min-height:280px">
+          <div id="toast" class="absolute right-0 top-0 z-10 flex items-center gap-2 px-2.5 py-2" style="background:#262c38;border-left:3px solid #e8a04c;visibility:hidden"><span id="toastText">no toast</span><span style="color:#8b93a3">×</span></div>
+          <div class="space-y-1.5 px-3 py-2">
+            <div class="pl-2" style="border-left:3px solid #df6fb8"><span id="promptText" style="color:#9aa3b2">No prompt yet</span></div>
+            <div id="skillChip" class="items-center" style="display:none"><span class="px-1.5 py-0.5 font-semibold" style="background:#7d9b96;color:#14161c">skill</span><span id="skillName" class="px-1.5 py-0.5" style="background:#262c38;color:#9aa3b2"></span></div>
+            <div id="log" style="display:none">SKILL_ROUTER_DEBUG=1 → /tmp/opencode-skill-router.log</div>
+          </div>
+          <div id="form" class="absolute inset-0 z-20 items-center justify-center p-4" style="display:none;background:rgba(0,0,0,.55)">
+            <div class="w-full max-w-sm p-3" style="background:#262c38">
+              <div class="flex items-center justify-between"><span>Skill router</span><span style="color:#8b93a3">esc</span></div>
+              <div class="mt-2 flex items-center gap-1.5"><span class="inline-block" style="width:7px;height:14px;background:#dfe3ea"></span><span style="color:#8b93a3">Search</span></div>
+              <div id="formRows" class="mt-2 space-y-0.5"></div>
+            </div>
+          </div>
+          <div class="mx-3 mb-1 p-2.5 pl-3" style="background:#262c38;border-left:3px solid #df6fb8">
+            <div><span class="inline-block align-middle" style="width:8px;height:15px;background:#dfe3ea"></span></div>
+            <div class="mt-1.5"><span style="color:#df6fb8;font-weight:600">Build</span> <span style="color:#8b93a3">auto ·</span> <span style="color:#e8b34b">medium</span></div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between px-3 py-1.5" style="color:#8b93a3">
+            <span></span>
+            <span class="flex items-center gap-3"><span id="footer" style="color:#dfe3ea;font-weight:600"></span><span>shift+tab agents</span><span>ctrl+p commands</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</main>
+
+<script>
+var SAMPLES=[
+ {text:"fix the login bug", c1:{ "systematic-debugging":.74,"test-driven-development":.17,"none":.09 }, c2:{ "systematic-debugging":.70,"test-driven-development":.20,"none":.10 }, conf1:.72, conf2:.69},
+ {text:"review this PR diff, one line per finding", c1:{ "caveman-review":.46,"requesting-code-review":.41,"none":.13 }, c2:{ "caveman-review":.42,"requesting-code-review":.38,"none":.20 }, conf1:.44, conf2:.40},
+ {text:"what time is it in Tokyo?", c1:{ "none":.83,"context7":.10,"caveman-help":.07 }, c2:{ "none":.79,"context7":.12,"caveman-help":.09 }, conf1:.81, conf2:.77},
+ {text:"order-biased prompt", c1:{ "lean-build":.55,"safe-refactor":.35,"none":.10 }, c2:{ "safe-refactor":.52,"lean-build":.38,"none":.10 }, conf1:.53, conf2:.50}
+];
+var mode="auto", timers=[], barFills=[], pendingPick=false, pendingSkills=null;
+var $=function(id){return document.getElementById(id)};
+function setToast(t){$("toastText").textContent=t;$("toast").style.visibility=t==="no toast"?"hidden":"visible";}
+function hideForm(){var f=$("form");f.style.display="none";$("formRows").textContent="";}
+function setMode(m){mode=m;$("mAuto").setAttribute("aria-pressed",m==="auto");$("mCtrl").setAttribute("aria-pressed",m==="controlled");}
+$("mAuto").onclick=function(){setMode("auto")}; $("mCtrl").onclick=function(){setMode("controlled")};
+function avg(s){var o={};Object.keys(s.c1).concat(Object.keys(s.c2)).forEach(function(k){if(!(k in o))o[k]=((s.c1[k]||0)+(s.c2[k]||0))/2});return o}
+function topOf(p){var e=Object.entries(p).sort(function(a,b){return b[1]-a[1]});return e[0]}
+
+function finishAnimation(msg,noPreload){
+  var wasPending=pendingPick; pendingPick=false;
+  if(wasPending) hideForm();
+  timers.forEach(clearTimeout); timers=[];
+  document.querySelectorAll(".step").forEach(function(x,i){x.classList.remove("current");if(!((noPreload||wasPending)&&i===5))x.classList.add("on")});
+  barFills.forEach(function(b){b.el.style.width=b.width});
+  $("stepStatus").textContent=msg||"Done — all 6 steps complete. Result below.";
+  $("outcome").parentElement.classList.remove("outcome-wait");
+  if(pendingSkills){ setToast("skill-router: "+pendingSkills); $("footer").textContent="skill: "+pendingSkills; $("skillName").textContent=pendingSkills; $("skillChip").style.display="flex"; pendingSkills=null; }
+  var stop=$("stop"); stop.disabled=true; stop.textContent="✓ Animation finished";
+}
+$("stop").onclick=function(){finishAnimation("Stopped — final result shown below.")};
+
+function run(){
+  timers.forEach(clearTimeout); timers=[]; barFills=[];
+  var stop=$("stop"); stop.disabled=false; stop.textContent="■ Stop the animation";
+  $("outcome").parentElement.classList.remove("outcome-wait");
+  setToast("no toast"); $("footer").textContent=""; $("skillName").textContent=""; pendingSkills=null;
+  var reduced=window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var NAMES=["1 Intercept","2 Compact","3 Two calls","4 Math in code","5 Gate","6 Preload"];
+  var s=SAMPLES[+$("sample").value];
+  var p=avg(s), ranked=Object.entries(p).sort(function(a,b){return b[1]-a[1]});
+  var conf=Math.min(s.conf1,s.conf2);
+  var t1=topOf(s.c1), t2=topOf(s.c2), disagree=t1[0]!==t2[0];
+  var picks=[];
+  if(conf>=0.35){
+    if(disagree){picks=Array.from(new Set([t1[0],t2[0]])).filter(function(x){return x!=="none"})}
+    else if(ranked[0][0]!=="none"){picks=[ranked[0][0]]; if(ranked[1] && ranked[0][1]-ranked[1][1]<0.2 && ranked[1][0]!=="none")picks.push(ranked[1][0]);}
+  }
+  var waitPick = mode==="controlled" && picks.length>0;
+  var noPreloadEnd = picks.length===0;
+  pendingPick = waitPick;
+  $("promptText").textContent=s.text;
+  $("skillChip").style.display="none";
+  var stepCount = (waitPick||noPreloadEnd)?5:6;
+  document.querySelectorAll(".step").forEach(function(el,i){
+    el.classList.remove("on","current");
+    if(!reduced && i<stepCount) timers.push(setTimeout(function(){
+      document.querySelectorAll(".step").forEach(function(x){x.classList.remove("current")});
+      el.classList.add("on","current");
+      $("stepStatus").textContent="Step "+(i+1)+" / 6 — "+NAMES[i];
+    },400+i*750));
+  });
+  if(!reduced && !waitPick) timers.push(setTimeout(function(){finishAnimation(noPreloadEnd?"Done — nothing was loaded.":undefined,noPreloadEnd)},400+6*750));
+  // bars
+  var bars=$("bars"); bars.textContent="";
+  ranked.forEach(function(r,idx){
+    var row=document.createElement("div"); row.className="flex items-center gap-2 min-w-0";
+    row.innerHTML='<span class="text-xs font-mono w-48 truncate"></span><span class="bar flex-1"><i></i></span><span class="text-xs font-mono w-10 shrink-0 text-right"></span>';
+    row.children[0].textContent=r[0]; row.children[2].textContent=Math.round(r[1]*100)+"%";
+    bars.appendChild(row);
+    var fill=row.querySelector("i"), w=(r[1]*100)+"%";
+    barFills.push({el:fill,width:w});
+    if(!reduced) timers.push(setTimeout(function(){fill.style.width=w},2200+idx*400));
+  });
+  if(reduced && waitPick){
+    document.querySelectorAll(".step").forEach(function(x,i){if(i<5)x.classList.add("on")});
+    barFills.forEach(function(b){b.el.style.width=b.width});
+    $("stepStatus").textContent="Waiting for your choice.";
+  }
+  $("confBadge").textContent="min conf "+conf.toFixed(2)+" · margin "+(ranked[1]?(ranked[0][1]-ranked[1][1]).toFixed(2):"—")+(disagree?" · calls disagree":"");
+  $("gate").textContent = conf<0.35 ? "conf < 0.35 → load nothing" : disagree ? "disagree → keep both tops" : (picks.length>1 ? "margin < 0.20 → top-2" : "single pick");
+
+  var out=$("outcome"), toast=$("toast"), foot=$("footer"), form=$("form"), log=$("log");
+  hideForm();
+  if(!picks.length){
+    out.innerHTML = conf<0.35 ? "<b>Load nothing.</b> Low confidence fails open — the session continues normally." : "<b>Load nothing.</b> Pick is <span class='font-mono'>none</span>, or no label matched.";
+    setToast("no toast"); foot.textContent="";
+    log.textContent = conf<0.35 ? "pick low-conf "+ranked[0][0]+" conf="+conf.toFixed(2) : "pick none";
+    if(mode==="controlled") log.textContent += " · controlled: no ask below 0.35 / on none";
+    if(reduced) finishAnimation("Done — nothing was loaded.",true);
+    return;
+  }
+  if(mode==="controlled"){
+    var hi = conf>=0.8 && picks.length===1;
+    out.innerHTML = "<b>Ask first.</b> "+(hi ? "Run <span class='font-mono'>"+picks[0]+"</span> / Skip" : "Choose: <span class='font-mono'>"+picks.join("</span>, <span class='font-mono'>")+"</span> / None")+" — native select dialog in the TUI; Escape cancels. Timeout 120 s → load nothing.";
+    function showChoices(){
+      var choices=document.createElement("div");
+      picks.forEach(function(p,idx){
+        var b=document.createElement("button"); b.type="button";
+        b.className="block w-full text-left px-2 py-1";
+        var found=ranked.find(function(r){return r[0]===p});
+        var pct=found?Math.round(found[1]*100):0;
+        b.textContent=(hi?"Run "+p+" ("+pct+"%)":p+" ("+pct+"%)");
+        if(idx===0){ b.style.background="#39414f"; b.style.borderLeft="3px solid #5ea2e8"; }
+        b.onclick=function(){ out.innerHTML="<b>Selected:</b> <span class='font-mono'>"+p+"</span> — in the TUI this answers the ask dialog."; log.textContent="ask-pick "+p+" conf="+conf.toFixed(2)+" (simulated)"; setToast("skill-router: "+p); foot.textContent="skill: "+p; $("skillName").textContent=p; $("skillChip").style.display="flex"; hideForm(); pendingPick=false; pendingSkills=null; finishAnimation(); };
+        choices.appendChild(b);
+      });
+      var skipB=document.createElement("button"); skipB.type="button";
+      skipB.className="block w-full text-left px-2 py-1";
+      skipB.innerHTML=(hi?"Skip":"None")+' <span style="color:#8b93a3">Load no skill for this prompt.</span>';
+      skipB.onclick=function(){ out.innerHTML="<b>Skipped.</b> Nothing was loaded."; log.textContent=(hi?"ask-skip":"ask-none")+" conf="+conf.toFixed(2)+" (simulated)"; setToast("no toast"); foot.textContent=""; hideForm(); finishAnimation("Skipped — nothing was loaded.",true); };
+      choices.appendChild(skipB);
+      $("formRows").textContent=""; $("formRows").appendChild(choices); form.style.display="flex";
+      out.parentElement.classList.add("outcome-wait");
+      $("stepStatus").textContent="Waiting for your choice.";
+    }
+    if(reduced) showChoices();
+    else timers.push(setTimeout(showChoices,400+5*750));
+    setToast("no toast"); foot.textContent="";
+    log.textContent="ask "+picks.join(",")+" conf="+conf.toFixed(2)+" → ask-pick (simulated)";
+  } else {
+    out.innerHTML = "<b>Preload silently:</b> <span class='font-mono'>"+picks.join(", ")+"</span> added to <span class='font-mono'>prompt.skills</span> as {id} before the main model runs."+(picks.length>1?" The main model chooses between two.":"");
+    pendingSkills=picks.join(", ");
+    log.textContent="pick "+picks.join(",")+" conf="+conf.toFixed(2);
+  }
+  if(reduced && !waitPick) finishAnimation(noPreloadEnd?"Done — nothing was loaded.":undefined,noPreloadEnd);
+}
+$("run").onclick=run;
+var initStop=$("stop"); initStop.disabled=true; initStop.textContent="— No run yet";
+</script>
+</body>
+</html>
