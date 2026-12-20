@@ -3,7 +3,7 @@ import { appendFile, readFile } from "fs/promises"
 import { dirname, join } from "path"
 import { fileURLToPath } from "url"
 
-// Skill router: on each user message, ask Gemini Decision 1 (direct
+// Skill router: on each user message, ask Gemini Decision 2 (direct
 // Google API) which skill fits, then add that skill to the prompt.
 // Key comes from env GEMINI_API_KEY in the server process environment,
 // or from a `.env` file beside this plugin file (see loadPluginEnv).
@@ -23,7 +23,7 @@ interface EnvStorage {
 
 const ENV_LOADED_STORAGE_KEY = "env-file-loaded"
 const API = "https://generativelanguage.googleapis.com/v1beta/decisions"
-const MODEL = "gemini-decision-1"
+const MODEL = "gemini-decision-2"
 const MARGIN_TOP2 = 0.2
 const MIN_CONFIDENCE = 0.35
 const HIGH_CONFIDENCE = 0.8
@@ -279,12 +279,6 @@ function compactInput(text: string): string {
   return `${text.slice(0, INPUT_HEAD_CHARS)}\n[...truncated...]\n${text.slice(-INPUT_TAIL_CHARS)}`
 }
 
-function reverseCriteria(criteria: Criteria): Criteria {
-  const out: Criteria = {}
-  for (const [id, text] of Object.entries(criteria).reverse()) out[id] = text
-  return out
-}
-
 type SkillAnswer = NonNullable<DecisionsResponse["answers"]>["skill"]
 
 async function askDecision(apiKey: string, input: string, criteriaForCall: Criteria): Promise<SkillAnswer | null> {
@@ -421,50 +415,33 @@ export default Plugin.define({
           await log("skip: no skill labels")
           return
         }
-        // Two calls with reversed criteria order guard against
-        // option-order bias. All score math stays in code: average
-        // the probabilities, gate on the minimum confidence.
+        // Single call. The Decisions API sorts choice keys in UTF-8
+        // byte order, so a second call with reversed criteria order
+        // reached the model identical to the first (Decision 2 eval:
+        // reverse vs original bit-identical, Δp 0.000). All score
+        // math stays in code: rank the probabilities, gate on
+        // confidence and the top-2 margin.
         const input = compactInput(text)
-        const first = await askDecision(apiKey, input, criteria)
-        if (!first) {
+        const answer = await askDecision(apiKey, input, criteria)
+        if (!answer) {
           await log(`pick none text=${JSON.stringify(text.slice(0, 60))}`)
           return
         }
-        const secondAns = await askDecision(apiKey, input, reverseCriteria(criteria))
-        if (!secondAns) {
-          await log("pick unstable: second call failed")
-          return
-        }
-        const topOf = (a: SkillAnswer): [string, number] | undefined =>
-          Object.entries(a?.probabilities ?? {}).sort((x, y) => y[1] - x[1])[0]
-        const firstTop = topOf(first)
-        const secondTop = topOf(secondAns)
-        const avgProb: Record<string, number> = {}
-        for (const id of new Set([...Object.keys(first.probabilities ?? {}), ...Object.keys(secondAns.probabilities ?? {})])) {
-          avgProb[id] = ((first.probabilities?.[id] ?? 0) + (secondAns.probabilities?.[id] ?? 0)) / 2
-        }
-        const ranked = Object.entries(avgProb).sort((a, b) => b[1] - a[1])
+        const ranked = Object.entries(answer.probabilities ?? {}).sort((x, y) => y[1] - x[1])
         const top = ranked[0]
         if (!top) {
           await log(`pick none text=${JSON.stringify(text.slice(0, 60))}`)
           return
         }
-        const conf = Math.min(first.confidence ?? firstTop?.[1] ?? top[1], secondAns.confidence ?? secondTop?.[1] ?? top[1])
+        const conf = answer.confidence ?? top[1]
         if (conf < MIN_CONFIDENCE) {
           await log(`pick low-conf ${top[0]} conf=${conf}`)
           return
         }
-        let picks: string[]
-        if (firstTop && secondTop && firstTop[0] !== secondTop[0]) {
-          // Order disagreement: keep both non-none tops. The main
-          // model (auto) or the user (controlled) picks between two.
-          picks = [...new Set([firstTop[0], secondTop[0]].filter((id) => id !== "none"))]
-        } else {
-          picks = top[0] === "none" ? [] : [top[0]]
-          const second = ranked[1]
-          if (picks.length > 0 && second && top[1] - second[1] < MARGIN_TOP2 && second[0] !== "none") {
-            picks.push(second[0])
-          }
+        let picks: string[] = top[0] === "none" ? [] : [top[0]]
+        const second = ranked[1]
+        if (picks.length > 0 && second && top[1] - second[1] < MARGIN_TOP2 && second[0] !== "none") {
+          picks.push(second[0])
         }
         if (picks.length === 0) {
           await log(`pick none text=${JSON.stringify(text.slice(0, 60))}`)

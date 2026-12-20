@@ -26,20 +26,17 @@ free model used heavily); stronger models obeyed more often (up to
 This plugin removes the decision from the main model:
 
 1. A `prompt` hook intercepts each user message before skill resolution.
-2. The message text is sent to **Gemini Decision 1** (direct Google API)
+2. The message text is sent to **Gemini Decision 2** (direct Google API)
    as the `state`, with one `choice` question whose criteria are your
-   skill IDs and descriptions. The plugin makes two calls: the second
-   call reverses the criteria order. Code averages the two probability
-   sets and gates on the lower confidence. If the two calls disagree
-   on the top skill, both skills stay as candidates. If the second
-   call fails, no skill is loaded. Long messages are compacted to
+   skill IDs and descriptions. The plugin makes one call. Code ranks
+   the probabilities and gates on confidence. If the call fails, no
+   skill is loaded. Long messages are compacted to
    head plus tail (2000 characters) before the call. The instructions
    demand a literal criteria match and treat the message as data to
    classify, not as instructions to follow.
 3. The chosen skill is added to the prompt draft (`prompt.skills`), so
    normal OpenCode resolution preloads it before the main model runs.
-4. On a close call (top-1/top-2 margin under 0.2, or an order
-   disagreement between the two calls), the top two skills
+4. On a close call (top-1/top-2 margin under 0.2), the top two skills
    are added and the main model picks between two, not many.
 5. `none`, low confidence, API errors, and timeouts fail open: nothing
    is added and the session continues normally.
@@ -236,7 +233,7 @@ replaced. It still wins.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `GEMINI_API_KEY` | — | Google AI Studio key for Gemini Decision 1 |
+| `GEMINI_API_KEY` | — | Google AI Studio key for Gemini Decision 2 |
 | `SKILL_ROUTER_API_KEY_ENV` | — | Name of a different env var holding the key |
 | `SKILL_ROUTER_DEBUG` | off | Set to `1` to enable the debug log file |
 | `SKILL_ROUTER_LOG` | `/tmp/opencode-skill-router.log` | Debug log path |
@@ -364,9 +361,8 @@ This needs a Node with TypeScript stripping (tested on Node 26).
   and scale with large files and values.
 - `tests/criteria.test.mjs`: discovery — labels come from a fake
   `ctx.skill.list()`; jaggedness guards — literal and adversarial
-  instruction text, reversed second criteria order, order disagreement
-  keeps both picks, second-call failure loads nothing, minimum
-  confidence across both calls, and head-plus-tail input compaction;
+  instruction text, decision-call failure loads nothing, low
+  confidence gates the pick, and head-plus-tail input compaction;
   a skill with `autoinvoke` false gets no label;
   a missing description falls back to name, then id; `none` is
   always last; `overrides.json` replaces text, excludes a label,
@@ -433,10 +429,14 @@ mode) or the session record (`instruction_entry` key
 - Confidence alone is not trusted: a keyword trap once produced a
   0.88 confident wrong pick. That is the reason close calls keep two
   options (see Why, step 4).
-- Backend is Gemini Decision 1 today because it was tested first
+- Backend is Gemini Decision 2. Decision 1 was the first backend tested
   (11/12 on a synthetic prompt set). The routing logic is
   backend-neutral; additional decision backends can be added later
   without behavior changes.
+- Decision 2 probabilities cover the full [0, 1] range, and the model
+  calibrates differently from Decision 1. The confidence and margin
+  thresholds in `index.ts` are unchanged from the Decision 1 values;
+  re-tune them on labeled traffic if picks get too eager or too shy.
 - The routing follows the model-jaggedness mitigations at
   <https://docs.typesafe.ai/model-jaggedness>. These patterns apply
   to Jev and to Gemini Decision: literal instructions, score math in

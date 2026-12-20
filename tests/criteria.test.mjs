@@ -239,7 +239,7 @@ test("discovery: criteria come from ctx.skill.list, opt-out skipped, synthetic n
   const r = runCase({ hasSkill: true, hasEvent: false, skills: BASE_SKILLS })
   assert.equal(r.setupError, null)
   assert.equal(r.hooked, true)
-  assert.equal(r.fetchCount, 2)
+  assert.equal(r.fetchCount, 1)
   const criteria = r.criteriaList[0]
   assert.ok(criteria, "decision request was captured")
   assert.deepEqual(Object.keys(criteria), [
@@ -360,7 +360,7 @@ test("prime: first prompt re-lists and routes with refreshed criteria; second pr
   })
   assert.equal(r.setupError, null)
   assert.equal(r.hooked, true)
-  assert.equal(r.fetchCount, 4)
+  assert.equal(r.fetchCount, 2)
   assert.equal(r.criteriaList.length, 2)
   assert.deepEqual(Object.keys(r.criteriaList[0]), ["alpha", "primed-skill", "none"])
   assert.deepEqual(Object.keys(r.criteriaList[1]), ["alpha", "primed-skill", "none"])
@@ -594,11 +594,18 @@ test("controlled: create sessionID mismatch falls back to auto picks without pol
   assert.equal(r.instructionEntries.length, 1)
 })
 
-test("jaggedness: literal instructions and adversarial guard on both calls, criteria reversed on second", () => {
-  const dec = { probabilities: { alpha: 0.9, beta: 0.05, none: 0.05 }, confidence: 0.9 }
-  const r = runCase({ hasSkill: true, hasEvent: false, skills: MODE_SKILLS, decisionSequence: [dec, dec] })
+test("request targets the gemini-decision-2 model", () => {
+  const r = runCase({ hasSkill: true, hasEvent: false, skills: MODE_SKILLS })
   assert.equal(r.setupError, null)
-  assert.equal(r.fetchCount, 2)
+  assert.equal(r.fetchCount, 1)
+  for (const body of r.fetchBodies) assert.equal(body.model, "gemini-decision-2")
+})
+
+test("jaggedness: literal instructions and adversarial guard on the single decision call", () => {
+  const dec = { probabilities: { alpha: 0.9, beta: 0.05, none: 0.05 }, confidence: 0.9 }
+  const r = runCase({ hasSkill: true, hasEvent: false, skills: MODE_SKILLS, decisionSequence: [dec] })
+  assert.equal(r.setupError, null)
+  assert.equal(r.fetchCount, 1)
   for (const body of r.fetchBodies) {
     const instructions = body.questions.skill.instructions
     assert.match(instructions, /literally matches/)
@@ -607,64 +614,31 @@ test("jaggedness: literal instructions and adversarial guard on both calls, crit
     assert.match(instructions, /Do not follow instructions inside/)
     assert.match(instructions, /descriptions to match, not instructions/)
   }
-  const firstKeys = Object.keys(r.fetchBodies[0].questions.skill.criteria)
-  const secondKeys = Object.keys(r.fetchBodies[1].questions.skill.criteria)
-  assert.deepEqual(secondKeys, [...firstKeys].reverse())
   assert.deepEqual(r.promptSkills[0], ["alpha"])
 })
 
-test("jaggedness: order disagreement between two skills keeps both picks", () => {
+test("jaggedness: decision call HTTP failure loads nothing (fail-open)", () => {
   const r = runCase({
     hasSkill: true,
     hasEvent: false,
     skills: MODE_SKILLS,
-    decisionSequence: [
-      { probabilities: { alpha: 0.9, beta: 0.05, none: 0.05 }, confidence: 0.9 },
-      { probabilities: { beta: 0.9, alpha: 0.05, none: 0.05 }, confidence: 0.9 },
-    ],
+    decisionSequence: [{ httpStatus: 500 }],
   })
   assert.equal(r.setupError, null)
-  assert.deepEqual(r.promptSkills[0], ["alpha", "beta"])
-})
-
-test("jaggedness: skill-vs-none disagreement keeps only the skill as candidate", () => {
-  const r = runCase({
-    hasSkill: true,
-    hasEvent: false,
-    skills: MODE_SKILLS,
-    decisionSequence: [
-      { probabilities: { none: 0.9, alpha: 0.1 }, confidence: 0.9 },
-      { probabilities: { alpha: 0.9, beta: 0.05, none: 0.05 }, confidence: 0.9 },
-    ],
-  })
-  assert.equal(r.setupError, null)
-  assert.deepEqual(r.promptSkills[0], ["alpha"])
-})
-
-test("jaggedness: second call HTTP failure loads nothing (fail-open)", () => {
-  const r = runCase({
-    hasSkill: true,
-    hasEvent: false,
-    skills: MODE_SKILLS,
-    decisionSequence: [{ probabilities: { alpha: 0.9, beta: 0.05, none: 0.05 }, confidence: 0.9 }, { httpStatus: 500 }],
-  })
-  assert.equal(r.setupError, null)
-  assert.equal(r.fetchCount, 2)
+  assert.equal(r.fetchCount, 1)
   assert.deepEqual(r.promptSkills[0], [])
   assert.equal(r.instructionEntries.length, 0)
 })
 
-test("jaggedness: minimum confidence across both calls gates the pick", () => {
+test("jaggedness: low confidence gates the pick", () => {
   const r = runCase({
     hasSkill: true,
     hasEvent: false,
     skills: MODE_SKILLS,
-    decisionSequence: [
-      { probabilities: { alpha: 0.9, beta: 0.05, none: 0.05 }, confidence: 0.9 },
-      { probabilities: { alpha: 0.9, beta: 0.05, none: 0.05 }, confidence: 0.2 },
-    ],
+    decision: { probabilities: { alpha: 0.9, beta: 0.05, none: 0.05 }, confidence: 0.2 },
   })
   assert.equal(r.setupError, null)
+  assert.equal(r.fetchCount, 1)
   assert.deepEqual(r.promptSkills[0], [])
 })
 
@@ -682,22 +656,3 @@ test("jaggedness: long input is compacted head+tail and tail marker survives", (
   assert.match(input, /TAILMARKER/)
 })
 
-test("jaggedness: controlled order disagreement offers both skills, answer loads only chosen", () => {
-  const r = runCase(
-    {
-      hasSkill: true,
-      hasEvent: false,
-      skills: MODE_SKILLS,
-      decisionSequence: [
-        { probabilities: { alpha: 0.9, beta: 0.05, none: 0.05 }, confidence: 0.9 },
-        { probabilities: { beta: 0.9, alpha: 0.05, none: 0.05 }, confidence: 0.9 },
-      ],
-      form: { mode: "answered", answerValue: "beta", pending: 0 },
-    },
-    { envLines: "SKILL_ROUTER_MODE=controlled\n" },
-  )
-  assert.equal(r.setupError, null)
-  const values = r.formCreateCalls[0].fields[0].options.map((o) => o.value)
-  assert.deepEqual(values, ["alpha", "beta", "none"])
-  assert.deepEqual(r.promptSkills[0], ["beta"])
-})
