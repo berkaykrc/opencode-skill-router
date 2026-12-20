@@ -1,6 +1,6 @@
 {
   "name": "opencode-skill-router",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "OpenCode V2 plugin that picks the right skill for each user message automatically.",
   "exports": {
