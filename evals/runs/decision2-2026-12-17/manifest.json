@@ -1,0 +1,19 @@
+{
+  "total": 460,
+  "ok": 460,
+  "errors": 0,
+  "total_input_tokens": 2776040,
+  "models": [
+    "gemini-decision-1",
+    "gemini-decision-2"
+  ],
+  "phases": {
+    "baseline": 24,
+    "determinism": 36,
+    "keychannel": 80,
+    "arms": 160,
+    "rotation": 160
+  },
+  "started_at": "2026-12-19T23:53:30.600Z",
+  "finished_at": "2026-12-20T00:32:32.144Z"
+}

@@ -1,0 +1,14 @@
+[
+  {"id":"B01","prompt":"this test fails only sometimes, find the cause before changing code. Answer in one sentence what you would do first.","expected":"systematic-debugging"},
+  {"id":"B02","prompt":"write a failing test first, then fix the bug it exposes","expected":"test-driven-development"},
+  {"id":"B03","prompt":"dnf fastestmirror is not working on fedora, selinux alert appears after the last update","expected":"fedora-linux-expert"},
+  {"id":"B04","prompt":"write a commit message for these staged changes","expected":"caveman-commit"},
+  {"id":"B05","prompt":"review this PR diff, one line per finding","expected":"caveman-review"},
+  {"id":"B06","prompt":"what is in readme.csv, list the columns","expected":"none"},
+  {"id":"B07","prompt":"I want to build a new dashboard feature, help me think through the design before I code","expected":"brainstorming"},
+  {"id":"B08","prompt":"turn this spec into a step-by-step implementation plan","expected":"writing-plans"},
+  {"id":"B09","prompt":"the work is done, run verification and prove it passes before I say it is finished","expected":"verification-before-completion"},
+  {"id":"B10","prompt":"restructure this module into smaller files without changing its behavior","expected":"safe-refactor"},
+  {"id":"B11","prompt":"fix this one-line typo bug in the login handler","expected":"surgical-patch"},
+  {"id":"B12","prompt":"opencode.json permissions array migrated from v1, check the config is valid","expected":"opencode"}
+]
